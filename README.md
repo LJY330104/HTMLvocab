@@ -303,6 +303,10 @@ HF_BASE=https://huggingface.co bash tools/fetch_tts.sh   # 想直连
 - 换音色：改 `index.html` 里的 `TTS_VOICE`，再重跑脚本（脚本会从 `index.html` 读音色 id）。
 - 页面优先加载 `./tts/vits-web.js`；**没有这个目录时自动退回 CDN**，所以你可以选择不把 100MB
   提交进仓库（加进 `.gitignore`，让部署流水线跑脚本），代价是退回到联网。
+- **官方模型源在国内经常连不上 → 自动换镜像站**。走 CDN 那条路时模型是从 `huggingface.co`
+  下的，下不动（报错，或者卡住 20 秒没进度）就改从 `hf-mirror.com/diffusionstudio/piper-voices`
+  拉同一份 61 MB，边下边按 `piper/<音色>.onnx` 的名字写进 OPFS；库之后直接读本地那份，
+  所以还是一次性、不会每次读词都重下。`tts/` 里的本地文件缺少模型时同样会这样兜底。
 - `tts/` 里的东西都是 MIT / Apache-2.0 的发布物（Piper 权重、onnxruntime-web、vits-web），可以随站点一起发。
 
 ### 部署注意

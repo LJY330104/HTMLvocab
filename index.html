@@ -1316,7 +1316,7 @@ body.no-list .hint{display:none}
   // 模型 61 MB（存进 OPFS）+ 音素数据 18 MB + ONNX 运行时 21 MB + 引擎 0.7 MB。
   // 之后断网也能读，词不会上传到任何地方。
   // 优先用仓库里的 tts/（跟 dict/ 一样自托管，跑过 tools/fetch_tts.sh 就有）；
-  // 没有那份文件时退回 CDN，双击打开 file:// 也能试，但模块加载会被浏览器拦。
+  // 没有那份文件时退回 CDN；CDN 的模型源是 huggingface.co，国内下不动就换 hf-mirror（见 ttsEnsureModel）。
   var TTS_LOCAL = './tts/vits-web.js';
   var TTS_CDN = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/vits-web@1.0.3/dist/vits-web.js';
   var TTS_VOICE = 'en_US-hfc_female-medium';   // 想换音色改这里，见 piper 的 voice 列表
@@ -1372,6 +1372,84 @@ body.no-list .hint{display:none}
                 (l / 1048576).toFixed(1) + ' / ' + (t / 1048576).toFixed(1) + ' MB';
       paintTTS();
     }
+  }
+
+  // 官方模型源是 huggingface.co（国内经常连不上）。下载失败或卡住就改从 hf-mirror 拉，
+  // 拿到后按库自己的命名（URL 最后一段）写进 OPFS 的 piper/ 目录——之后 predict() 直接读本地，
+  // 不再碰网络，也不会重下（库判断「存过没有」看的也是这个目录）。
+  var TTS_MIRROR = 'https://hf-mirror.com/diffusionstudio/piper-voices/resolve/main';
+  var TTS_MIRROR_PATH = 'en/en_US/hfc_female/medium/en_US-hfc_female-medium.onnx';
+
+  function ttsOpfsWrite(name, blob){
+    return navigator.storage.getDirectory()
+      .then(function(root){ return root.getDirectoryHandle('piper', { create:true }); })
+      .then(function(dir){ return dir.getFileHandle(name, { create:true }); })
+      .then(function(fh){ return fh.createWritable(); })
+      .then(function(w){ return w.write(blob).then(function(){ return w.close(); }); });
+  }
+
+  // 带进度的下载（没有 ReadableStream 的老浏览器就退化成一次性 blob）
+  function ttsFetchToOpfs(url, onProg){
+    return fetch(url).then(function(res){
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      var total = parseInt(res.headers.get('Content-Length') || '0', 10) || 0;
+      if(!res.body || !res.body.getReader) return res.blob();
+      var reader = res.body.getReader(), chunks = [], loaded = 0;
+      function pump(){
+        return reader.read().then(function(r){
+          if(r.done) return new Blob(chunks);
+          chunks.push(r.value); loaded += r.value.length;
+          if(onProg) onProg({ url:url, loaded:loaded, total:total });
+          return pump();
+        });
+      }
+      return pump();
+    }).then(function(blob){
+      return ttsOpfsWrite(url.split('/').pop(), blob);
+    });
+  }
+
+  // 模型本体 + 配置各下一份，写完 OPFS 库就能直接用
+  function ttsMirrorFetch(mod){
+    var path = (mod && mod.PATH_MAP && mod.PATH_MAP[TTS_VOICE]) || TTS_MIRROR_PATH;
+    var base = TTS_MIRROR + '/' + path;
+    return ttsFetchToOpfs(base, ttsProgress).then(function(){
+      return ttsFetchToOpfs(base + '.json');
+    });
+  }
+
+  // 官方源既不报错也不给进度时会一直卡着：20 秒没动静就当失败，交给镜像
+  function ttsDownloadWatchdog(mod){
+    return new Promise(function(resolve, reject){
+      var done = false, timer = null;
+      function stop(){ done = true; if(timer){ clearTimeout(timer); timer = null; } }
+      function kick(){
+        if(timer) clearTimeout(timer);
+        timer = setTimeout(function(){
+          if(!done){ stop(); reject(new Error('下载超时（20 秒没进度）')); }
+        }, 20000);
+      }
+      kick();
+      mod.download(TTS_VOICE, function(p){ ttsProgress(p); kick(); }).then(function(v){
+        if(!done){ stop(); resolve(v); }
+      }, function(e){
+        if(!done){ stop(); reject(e); }
+      });
+    });
+  }
+
+  function ttsEnsureModel(mod){
+    return mod.stored().then(function(have){
+      if(have && have.indexOf(TTS_VOICE) >= 0) return null;   // 上次存过了，不用再下
+      TTS.dl = {}; TTS.msg = '正在下载语音模型…'; paintTTS();
+      return ttsDownloadWatchdog(mod);
+    }).catch(function(err){
+      TTS.dl = {}; TTS.msg = '官方源连不上，改从镜像站（hf-mirror）下载…'; paintTTS();
+      return ttsMirrorFetch(mod).catch(function(e2){
+        throw new Error(((err && err.message) || '下载失败') +
+                        ' / 镜像站也不行：' + ((e2 && e2.message) || '未知错误'));
+      });
+    });
   }
 
   // vits-web 把 wasm 线程数设成 hardwareConcurrency，多线程 wasm 需要 COOP/COEP 跨源隔离，
@@ -1451,11 +1529,7 @@ body.no-list .hint{display:none}
     }
     TTS.loading = true; TTS.msg = '正在载入语音引擎…'; paintTTS();
     ttsLib().then(function(mod){
-      return mod.stored().then(function(have){
-        if(have && have.indexOf(TTS_VOICE) >= 0) return null;   // 上次存过了，不用再下
-        TTS.dl = {}; TTS.msg = '正在下载语音模型…'; paintTTS();
-        return mod.download(TTS_VOICE, ttsProgress);
-      });
+      return ttsEnsureModel(mod);
     }).then(function(){
       TTS.msg = '正在准备语音引擎…（第一次要下音素数据）'; paintTTS();
       return ttsPredict('hello');                // 预热：把音素数据和运行时也拉下来
@@ -1467,7 +1541,7 @@ body.no-list .hint{display:none}
       TTS.loading = false;
       var m = (err && err.message) || '';
       if(/resolve module specifier|import map/i.test(m)) m = '这个浏览器不支持 import map，换个新版浏览器';
-      else if(/fetch|network|404|Failed|Load failed/i.test(m)) m = '下载失败，网络或本地 tts/ 文件有问题';
+      else if(/fetch|network|404|Failed|Load failed/i.test(m)) m = '下载失败，网络或本地 tts/ 文件有问题（镜像站也试过了）';
       else if(!m) m = '网络或浏览器不支持';
       if(location.protocol === 'file:') m += '（双击打开时浏览器不让加载模块，起个本地服务器就正常）';
       TTS.msg = '加载失败：' + m;
