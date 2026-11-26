@@ -340,9 +340,13 @@ HF_BASE=https://huggingface.co bash tools/fetch_tts.sh   # 想直连
   **四个选项改成两列**，一屏能看全，不用来回滚。
 
 看板娘是**内嵌的 PNG**（图片以 base64 写在 `index.html` 里，背景已经抠成透明），
-不额外加载图片文件，离线也能看。平时站着的是 `assets/mascot.png`，一开始答题就换成
-`assets/mascot-quiz.png`（`body.on-quiz` 时切换），答完回到结算页又换回来。
+不额外加载图片文件，离线也能看。首页站着的是 `assets/mascot-home.png`（正面全身，480×633），
+一开始答题就换成 `assets/mascot-quiz.png`（`body.on-quiz` 时切换），答完回到结算页又换回来。
 想换图就替换这两个文件再重新内嵌。
+网格里给立绘留的是 `grid-row:1 / span 3`，所以它从**顶栏那一行**就开始站，不会掉到面板下面去。
+
+立绘下面是**公告栏**（`.mascot .notice`）：一行标题带日期 `<time datetime="...">`，下面是这次更新的一句话说明。
+只有宽屏才看得到，因为整个 `.mascot` 在窄屏是 `display:none`。改公告就直接改那段 HTML。
 她会跟着当前页面换台词：首页、答题、建词库、看词表、结算各一句。
 
 ## 复习是怎么安排的
