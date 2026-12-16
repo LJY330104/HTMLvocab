@@ -137,6 +137,8 @@ body.on-quiz .home{display:none}
   transition:transform .09s, background .16s, border-color .16s, color .16s;
 }
 .opt .txt{flex:1 1 auto; text-align:left}
+/* 「选项遮挡」：文字先藏住，但保留原来的宽度/高度，揭开时版不跳；题号还在 */
+.opts.masked .opt .txt, .opts.masked .opt .opt-more{visibility:hidden}
 /* 只有还没作答时，悬停才是「可点」的信号；判定后不能让蓝色描边盖住绿/红 */
 .opts:not(.done) .opt:hover:not(:disabled){border-color:var(--primary)}
 .opt:active:not(:disabled){transform:scale(.99)}
@@ -274,6 +276,7 @@ body.on-quiz .mascot .m-quiz{display:block}
 .mascot .notice time{margin-left:auto; font-size:11px; font-weight:600; color:var(--text-2);
   font-variant-numeric:tabular-nums}
 .mascot .notice p{margin:0; font-size:12.5px; line-height:1.75; color:var(--text-2)}
+.mascot .notice p + p{margin-top:6px}
 .mascot .notice b{color:var(--text); font-weight:600}
 
 /* ---------- 键位提示 / 提示条 ---------- */
@@ -482,6 +485,12 @@ body.no-list .hint{display:none}
             </div>
           </div>
           <div class="setrow setgroup">
+            <div class="setlab"><span>选项遮挡</span>
+              <label class="sw"><input type="checkbox" id="maskChk" aria-label="选项遮挡"><i></i></label>
+            </div>
+            <p class="setsub">题目出来后先不显示选项文字，按任意键或点一下屏幕再揭开。揭开那一下不算作答（默认关）。</p>
+          </div>
+          <div class="setrow setgroup">
             <div class="setlab"><span>发音（Piper 离线语音）</span>
               <button class="minibtn" id="ttsLoad">加载</button>
             </div>
@@ -647,6 +656,7 @@ body.no-list .hint{display:none}
     <div class="notice">
       <h3>更新公告<time datetime="2026-12-16">2026-12-16</time></h3>
       <p>修复了可通过题目词性排除选项的错误</p>
+      <p>设置里新增「选项遮挡」：题面出来先藏住选项文字，按任意键或点一下屏幕再揭开</p>
     </div>
   </aside>
 
@@ -868,6 +878,7 @@ body.no-list .hint{display:none}
     resetAnswerUI();
     expandedOpts = {};
     renderOpts();
+    startMask();
     updateStats();
     updateKeyHints();
     if(TTS.ready && TTS.auto) speakWord(d[0]);
@@ -933,9 +944,38 @@ body.no-list .hint{display:none}
     if(any) renderOpts();
   }
 
+  // ---- 选项遮挡：题面出来后先把选项文字藏住，按键 / 点屏幕才揭开 ----
+  // 揭开那一下只负责揭开，不算作答——否则闭着眼睛按 1 就把题交了。
+  var maskOn = false;                 // 当前这道题是不是还盖着
+  var maskSwallowClick = false;       // 揭开那一下的点击要吞掉，别顺手点了选项 / 按钮
+  var ASK_HTML = (function(){
+    var el = document.querySelector('.quiz .ask');
+    return el ? el.innerHTML : '';
+  })();
+
+  function setMask(on){
+    maskOn = !!on;
+    $('opts').classList.toggle('masked', maskOn);
+    var ask = document.querySelector('.quiz .ask');
+    if(ask && ASK_HTML){
+      ask.innerHTML = maskOn ? '先在心里过一遍，按任意键（或点屏幕）显示选项' : ASK_HTML;
+    }
+    updateKeyHints();
+  }
+
+  // 每道新题一上来调一次：开着遮挡就盖住
+  function startMask(){ setMask(!!QS.mask); }
+
+  // 揭开；本来就揭开着就返回 false（按钮里 return 它就能让开）
+  function revealOpts(){
+    if(!maskOn) return false;
+    setMask(false);
+    return true;
+  }
+
   // ---- 判定与反馈 ----
   var SET_KEY = 'satvocab.quiz.v1';
-  var QS = { lock: 1.5, nota: true, notaRate: 20, notaAns: 20 };
+  var QS = { lock: 1.5, nota: true, notaRate: 20, notaAns: 20, mask: false };
   // 答题设置：等待时长 / 以上都不对出现频率 / 出现后它当正确答案的概率
   var LOCK_MS = 1500;                 // 答错后要等的时长（跟着设置走）
   var lockTimer = null, lockUntil = 0;
@@ -958,6 +998,7 @@ body.no-list .hint{display:none}
         if(typeof o.nota === 'boolean') QS.nota = o.nota;
         QS.notaRate = Math.round(clampNum(o.notaRate, 0, 100, 20) / 5) * 5;
         if(typeof o.notaAns === 'number') QS.notaAns = Math.round(clampNum(o.notaAns, 0, 100, 20) / 5) * 5;
+        if(typeof o.mask === 'boolean') QS.mask = o.mask;
       }
     }
     LOCK_MS = Math.round(QS.lock * 1000);
@@ -977,6 +1018,7 @@ body.no-list .hint{display:none}
     $('notaAnsOut').textContent = QS.notaAns + '%';
     $('notaRow').classList.toggle('off', !QS.nota);
     $('notaAnsRow').classList.toggle('off', !QS.nota);
+    $('maskChk').checked = !!QS.mask;
   }
 
   function setPanelOpen(open){
@@ -1133,11 +1175,13 @@ body.no-list .hint{display:none}
   }
 
   function answer(k){
+    if(maskOn){ revealOpts(); return; }          // 选项还盖着：这一下只揭开
     if(answered || k < 0 || k >= opts.length) return;
     settle(k === correctIndex(), k, 'pick');
   }
 
   function revealAnswer(){
+    if(maskOn){ revealOpts(); return; }          // 同上：先看一眼选项再决定
     if(answered) return;
     settle(false, -1, 'reveal');
   }
@@ -1245,6 +1289,7 @@ body.no-list .hint{display:none}
     var touched = Object.keys(answeredWords).length;
 
     document.body.className = 'on-done';
+    setMask(false);
     mascotSay('打完啦，辛苦。要不要再来一轮？');
     var totalQ = okCount + badCount;
     $('sOk').textContent = okCount;
@@ -1326,6 +1371,13 @@ body.no-list .hint{display:none}
   $('notaAnsRng').addEventListener('input', function(){
     QS.notaAns = Math.round(clampNum(this.value, 0, 100, 20) / 5) * 5;
     paintSet(); saveQuizSet();
+  });
+
+  $('maskChk').addEventListener('change', function(){
+    QS.mask = !!this.checked;
+    saveQuizSet();
+    // 正在答题就立刻生效，不用等下一题（已经答完的这题当然不用再盖）
+    if(document.body.className.indexOf('on-quiz') >= 0 && !answered) setMask(QS.mask);
   });
 
   // ================= 发音：Piper / VITS 全在浏览器里跑（离线、无服务器） =================
@@ -1659,10 +1711,14 @@ body.no-list .hint{display:none}
     updateRevealBtn();
     var h;
     if(!answered){
-      h = '<span><kbd>1</kbd>–<kbd>4</kbd> 选释义</span>' +
-          '<span class="warn"><kbd>←</kbd> 不认识（看答案，记错）</span>' +
-          (TTS.ready ? '<span><kbd>·</kbd> 发音</span>' : '') +
-          '<span><kbd>Q</kbd>–<kbd>R</kbd> 展开 · <kbd>5</kbd> 全展开</span>';
+      if(maskOn){
+        h = '<span class="go">按任意键 / 点屏幕显示选项</span>';
+      } else {
+        h = '<span><kbd>1</kbd>–<kbd>4</kbd> 选释义</span>' +
+            '<span class="warn"><kbd>←</kbd> 不认识（看答案，记错）</span>' +
+            (TTS.ready ? '<span><kbd>·</kbd> 发音</span>' : '') +
+            '<span><kbd>Q</kbd>–<kbd>R</kbd> 展开 · <kbd>5</kbd> 全展开</span>';
+      }
     } else if(answerState === 'right'){
       h = '<span class="warn"><kbd>←</kbd> 其实是蒙的</span>' +
           '<span class="go"><kbd>→</kbd> 继续</span>';
@@ -1836,6 +1892,17 @@ body.no-list .hint{display:none}
     if(mode.indexOf('on-build') >= 0 || mode.indexOf('on-browse') >= 0) return;
     if(mode === 'on-home' || mode === 'on-done') return;
 
+    // 「选项遮挡」还盖着：任意键先揭开，这一下不当作答题
+    // （M 切明暗、Esc 关面板、浏览器快捷键不算；Shift 这类纯修饰键也不算）
+    if(maskOn){
+      if(!(e.ctrlKey || e.metaKey || e.altKey) &&
+         !/^(Shift|Control|Alt|Meta|CapsLock|OS|Tab|Dead)$/.test(k)){
+        e.preventDefault();
+        revealOpts();
+        return;
+      }
+    }
+
     // ·（反引号键，中文输入法下就是 ·）→ 读当前单词
     if(e.code === 'Backquote' || k === '·' || k === '`'){
       e.preventDefault();
@@ -1871,6 +1938,22 @@ body.no-list .hint{display:none}
       if(answered && !$('btnNext').disabled) next();
     }
   });
+
+  // 触屏 / 鼠标：点屏幕任意地方也能揭开选项（不然手机上没法用键盘揭开）
+  // 揭开那一下的 click 吞掉，别顺手点到选项或按钮上
+  document.addEventListener('pointerdown', function(){
+    if(!maskOn) return;
+    if(revealOpts()){
+      maskSwallowClick = true;
+      setTimeout(function(){ maskSwallowClick = false; }, 500);
+    }
+  }, true);
+  document.addEventListener('click', function(e){
+    if(!maskSwallowClick) return;
+    maskSwallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   $('listSel').addEventListener('change', function(){ switchList(this.value); });
 
